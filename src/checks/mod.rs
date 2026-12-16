@@ -10,7 +10,6 @@ mod env_hijack;
 mod exfil_destination;
 mod exfiltration;
 mod git_hooks;
-mod https_only;
 mod insecure_tls;
 mod install_dir;
 mod install_name;
@@ -19,6 +18,7 @@ mod macos_bypass;
 mod many_downloads;
 mod max_commands;
 mod mutable_refs;
+mod network;
 mod not_a_script;
 mod obfuscation;
 mod package_managers;
@@ -40,7 +40,6 @@ mod trusted_domains;
 mod unicode_tricks;
 mod unsafe_rm;
 mod upload_exfil;
-mod verify;
 
 #[cfg(test)]
 pub(crate) mod testing {

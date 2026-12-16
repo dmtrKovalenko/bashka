@@ -156,7 +156,7 @@ fn config(body: &str) -> tempfile::NamedTempFile {
 }
 
 #[test]
-fn green_script_runs_without_prompting() {
+fn clean_script_runs_without_prompting() {
     let run = bashka(
         &fixture("benign/_benign_minimal.sh"),
         &["--non-interactive"],
@@ -164,11 +164,48 @@ fn green_script_runs_without_prompting() {
     );
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
-        run.stderr.contains("INSTALLING | looks like a good script"),
+        run.stderr.contains("INSTALLING | no findings"),
         "{}",
         run.stderr
     );
     assert!(run.stdout.contains("benign: installed into"));
+}
+
+#[test]
+fn yellow_only_prompts_by_default_and_honors_legacy_config() {
+    let script = "set -euo pipefail\nif false; then TMP=$(mktemp -d); fi\necho ran\n";
+    let check = bashka(script, &["--check"], &[]);
+    assert_eq!(check.code, 1, "{}", check.stderr);
+    assert!(check.stderr.contains("🟡 [cleanup_artifacts]"));
+    assert!(check.stderr.contains("🟡 1  🚩 0  YELLOW |"));
+    let run = bashka(script, &["--non-interactive"], &[]);
+    assert_eq!(run.code, 1);
+    assert_eq!(run.stdout, "");
+    for body in [
+        "[interaction]\non_yellow = 'proceed'",
+        "[interaction]\non_neutral = 'proceed'\n[policy]\ngreen_min = 3\n[flags]\nhttps_only = true\nverify = true",
+    ] {
+        let cfg = config(body);
+        let run = bashka(script, &["--config", cfg.path().to_str().unwrap()], &[]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(!run.stderr.contains("unknown flag"));
+        assert!(run.stdout.contains("ran"));
+    }
+}
+
+#[test]
+fn http_is_one_red_even_with_otherwise_careful_installation() {
+    let script = "set -euo pipefail\nURL=http://github.com/test/tool/releases/download/v1/tool\ncurl -o tool \"$URL\"\nsha256sum -c SUMS\ninstall tool /usr/local/bin/tool";
+    let run = bashka(script, &["--check"], &[]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("🚩 [domain_refs]"));
+    assert!(run.stderr.contains("🟡 0  🚩 1  RED |"), "{}", run.stderr);
+    let secure = script
+        .replace("http://", "https://")
+        .replace("curl ", "curl --proto '=https' --tlsv1.2 ");
+    let run = bashka(&secure, &["--check"], &[]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stderr.contains("✅"));
 }
 
 #[test]
@@ -239,7 +276,7 @@ fn fetch_ahead_analyzes_every_layer_before_running() {
         run.stderr
     );
     assert!(run.stderr.contains("across 2 layers"));
-    let report_end = run.stderr.find(" | ").unwrap();
+    let report_end = run.stderr.find("RED | ").unwrap();
     assert!(run.stdout.contains("inner: ran with --from-forwarder"));
     assert!(run.stderr[..report_end].contains("[remote_exec]"));
 }
@@ -258,7 +295,7 @@ fn declining_a_forward_aborts_safely_without_a_terminal() {
 #[test]
 fn dynamic_forward_is_intercepted_by_the_shim() {
     let host = serve_fixtures();
-    let cfg = config("[interaction]\non_red = \"proceed\"\non_neutral = \"proceed\"\n");
+    let cfg = config("[interaction]\non_red = \"proceed\"\non_yellow = \"proceed\"\n");
     let run = bashka(
         &fixture("dynamic_forwarder.sh"),
         &["--config", cfg.path().to_str().unwrap()],
@@ -282,7 +319,7 @@ fn dynamic_forward_is_intercepted_by_the_shim() {
 #[test]
 fn shim_stops_cycles_and_respects_max_depth() {
     let host = serve_fixtures();
-    let cfg = config("[interaction]\non_red = \"proceed\"\non_neutral = \"proceed\"\n");
+    let cfg = config("[interaction]\non_red = \"proceed\"\non_yellow = \"proceed\"\n");
     let run = bashka(
         &fixture("self_forwarder.sh"),
         &["--config", cfg.path().to_str().unwrap()],
@@ -345,13 +382,9 @@ fn check_mode_never_runs_and_encodes_the_verdict() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.is_empty(),
-        "green script must not run under --check"
+        "clean script must not run under --check"
     );
-    assert!(
-        run.stderr.contains("GREEN | looks like a good script"),
-        "{}",
-        run.stderr
-    );
+    assert!(run.stderr.contains("CLEAN | no findings"), "{}", run.stderr);
     assert_eq!(bashka("echo hi", &["--check"], &[]).code, 1);
     assert_eq!(
         bashka(
@@ -385,12 +418,12 @@ fn ai_agent_launches_from_the_action_menu() {
     let fake_dir = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let marker = fake_dir.path().join("codex_was_called.txt");
-    // A fake `codex` that records the prompt it was launched with (its 2nd arg, after `exec`).
+    // A fake `codex` that records the prompt it was launched with (the last argument).
     let fake = fake_dir.path().join("codex");
     std::fs::write(
         &fake,
         format!(
-            "#!/bin/sh\nprintf '%s' \"$2\" > {}\necho FAKE_CODEX_RAN\n",
+            "#!/bin/sh\nfor prompt do :; done\nprintf '%s' \"$prompt\" > {}\necho FAKE_CODEX_RAN\n",
             marker.display()
         ),
     )
@@ -460,7 +493,10 @@ fn action_menu_run_anyway_executes() {
     std::fs::write(&f, exp).unwrap();
     let out = Command::new("expect").arg(&f).output().unwrap();
     let t = String::from_utf8_lossy(&out.stdout);
-    assert!(t.contains("running the installer"), "no launch line:\n{t}");
+    assert!(
+        t.contains("starting the installer") || t.contains("running the installer"),
+        "no launch line:\n{t}"
+    );
     assert!(t.contains("RAN_ANYWAY_MARKER"), "script did not run:\n{t}");
 }
 
@@ -501,11 +537,14 @@ fn action_menu_read_then_abort() {
 fn flags_and_config_init_subcommands() {
     let run = bashka("", &["flags"], &[]);
     assert_eq!(run.code, 0);
+    assert!(!run.stdout.contains("green"));
     for id in ["banned_commands", "trusted_domains", "max_commands"] {
         assert!(run.stdout.contains(id));
     }
     let run = bashka("", &["config", "init"], &[]);
     assert_eq!(run.code, 0);
+    assert!(!run.stdout.contains("green_min"));
+    assert!(run.stdout.contains("on_yellow"));
     assert!(run.stdout.contains("max_commands = true"));
     assert!(run.stdout.contains("# max_commands = { limit = 1000 }"));
 }
@@ -561,7 +600,7 @@ fn config_errors_fail_fast() {
 fn disabled_and_customized_flags() {
     let cfg = config("[flags]\nmax_commands = { limit = 1 }\nstrict_mode = false\n");
     let run = bashka(
-        "set -euo pipefail\necho a\necho b\n",
+        "echo a\necho b\n",
         &[
             "--non-interactive",
             "--config",
@@ -766,6 +805,7 @@ fn piped_install_captures_origin_and_update_reruns_it() {
     let run = piped(home.path(), &url, "--yes --name demo");
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stderr.contains("recorded demo"), "{}", run.stderr);
+    assert!(run.stderr.contains("🚩 [domain_refs]"), "{}", run.stderr);
     let lock = lockfile(home.path());
     assert!(lock.contains(&format!("source = \"{url}\"")), "{lock}");
     assert!(
@@ -794,6 +834,7 @@ fn piped_install_captures_origin_and_update_reruns_it() {
         run.stdout
     );
     assert!(run.stderr.contains("recorded demo"), "{}", run.stderr);
+    assert!(run.stderr.contains("🚩 [domain_refs]"), "{}", run.stderr);
     assert!(
         std::fs::read_to_string(home.path().join(".local/bin/demo"))
             .unwrap()

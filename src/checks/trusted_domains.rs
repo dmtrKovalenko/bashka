@@ -1,11 +1,11 @@
 use crate::analysis::Flag;
 use crate::config::{Recommended, Shared};
 use crate::model::{Detail, Verdict};
-use crate::parser::{Assignment, Command, Word};
+use crate::parser::Ctx;
 use crate::register_flag;
 use crate::url;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 /// A deliberately strict allowlist: GitHub is the universal code host, everything else is trusted
 /// only when it matches the domain the script itself was fetched from (see the origin mechanism).
@@ -37,9 +37,6 @@ impl Recommended for TrustedDomainsCfg {
 pub struct TrustedDomains {
     domains: Vec<String>,
     shared: Shared,
-    /// Host the script came from; downloads from the same publisher are trusted too.
-    origin_host: Option<String>,
-    reported: HashSet<String>,
 }
 
 impl TrustedDomains {
@@ -55,152 +52,84 @@ impl TrustedDomains {
         Self {
             domains,
             shared: shared.clone(),
-            origin_host: None,
-            reported: HashSet::new(),
         }
-    }
-}
-
-impl TrustedDomains {
-    fn scan<'a>(&mut self, words: impl Iterator<Item = &'a Word>) -> Verdict {
-        for (word, u) in words.flat_map(|w| url::urls_in(&w.text).map(move |u| (w, u))) {
-            let Some(host) = url::host(u) else { continue };
-            if !url::is_https(u) {
-                continue;
-            }
-            let why = if self.domains.iter().any(|d| url::host_matches(&host, d)) {
-                Some(
-                    "The host is on the allowlist of known installer publishers and TLS protects the transfer.",
-                )
-            } else if self
-                .origin_host
-                .as_deref()
-                .is_some_and(|o| url::same_site(&host, o))
-            {
-                Some(
-                    "The download comes from the same publisher domain as the script itself, over TLS.",
-                )
-            } else {
-                None
-            };
-            if let Some(why) = why.filter(|_| self.reported.insert(host.clone())) {
-                return Verdict::Green(
-                    Detail::new(
-                        format!("downloads from trusted publisher `{host}` over HTTPS"),
-                        why,
-                    )
-                    .at(url::locate(&word.text, word.span.start, u)),
-                );
-            }
-        }
-        Verdict::Ignore
     }
 }
 
 impl Flag for TrustedDomains {
-    fn begin(&mut self, ctx: &crate::parser::Ctx) {
-        self.origin_host.clone_from(&ctx.origin_host);
-    }
-
-    fn visit_command(&mut self, c: &Command) -> Verdict {
-        if !self.shared.downloads(c) {
-            return Verdict::Ignore;
+    fn finalize(&mut self, ctx: &Ctx) -> Verdict {
+        let mut hosts = BTreeSet::new();
+        let mut first = None;
+        for c in ctx.commands().filter(|c| self.shared.downloads(c)) {
+            for u in super::network::urls(c, ctx).filter(|u| url::is_https(u)) {
+                let Some(host) = url::host(&u) else { continue };
+                if host.contains(['$', '`'])
+                    || url::is_ip_host(&host)
+                    || self.domains.iter().any(|d| url::host_matches(&host, d))
+                    || ctx
+                        .origin_host
+                        .as_deref()
+                        .is_some_and(|o| url::same_site(&host, o))
+                {
+                    continue;
+                }
+                first.get_or_insert_with(|| c.span.clone());
+                hosts.insert(host);
+            }
         }
-        self.scan(c.args.iter())
-    }
-
-    /// Installers usually build the download URL in a variable first.
-    fn visit_assignment(&mut self, a: &Assignment) -> Verdict {
-        self.scan(std::iter::once(&a.value))
+        let Some(span) = first else {
+            return Verdict::Ignore;
+        };
+        let list = hosts.into_iter().collect::<Vec<_>>().join(", ");
+        Verdict::Yellow(
+            Detail::new(
+                format!("downloads from outside the known publisher domains ({list})"),
+                "Confirm that the publisher uses these hosts to distribute the software.",
+            )
+            .at(span),
+        )
     }
 }
 
 register_flag! {
     id: "trusted_domains",
-    kind: Green,
+    kind: Yellow,
     category: Domain,
-    description: "Downloads come from an allowlisted publisher host over HTTPS",
+    description: "HTTPS downloads outside the allowlist and the script's own domain",
     config: TrustedDomainsCfg,
     build: |cfg, shared| TrustedDomains::new(cfg, shared),
 }
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use super::super::testing::*;
 
     #[test]
-    fn trusts_publishers_over_https_once_per_host() {
-        let src = "curl -fsSL https://raw.githubusercontent.com/a/b/i.sh -o x\ncurl https://raw.githubusercontent.com/c/d -o y\ncurl http://github.com/z -o z";
-        assert_eq!(
-            titles("trusted_domains", src).len(),
-            1,
-            "one per host, https only"
+    fn only_warns_for_downloads_outside_known_domains() {
+        for src in [
+            "curl https://raw.githubusercontent.com/a/b/i.sh",
+            "git clone https://github.com/pyenv/pyenv.git",
+            "curl http://x.io/a",
+            "DOCS=https://docs.example.org\necho $DOCS",
+            "curl -H 'Referer: https://x.io' https://github.com/x",
+        ] {
+            assert!(!fires("trusted_domains", src), "{src}");
+        }
+        let hits = titles(
+            "trusted_domains",
+            "BASE=https://evil-github.com\ncurl $BASE/a\nwget $BASE/b\ncurl https://other.io/z",
         );
-        assert!(!fires(
-            "trusted_domains",
-            "echo https://github.com/not-a-download"
-        ));
-        assert!(!fires(
-            "trusted_domains",
-            "curl -fsSL https://evil-github.com/x -o y"
-        ));
-        assert!(fires(
-            "trusted_domains",
-            "git clone https://github.com/pyenv/pyenv.git"
-        ));
-        // Vanity publisher domains are NOT on the strict allowlist; only the origin mechanism trusts them.
-        assert!(!fires(
-            "trusted_domains",
-            "curl -o x https://static.rust-lang.org/rustup/x"
-        ));
-        assert!(!fires(
-            "trusted_domains",
-            "curl -o x https://releases.openai.com/codex/codex.tgz"
-        ));
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].contains("evil-github.com, other.io"));
     }
 
     #[test]
-    fn trusts_the_scripts_own_publisher_domain() {
-        use super::super::testing::findings_from;
-        // A script served from get.acme.io downloading from acme.io / cdn.acme.io is self-consistent.
-        assert_eq!(
-            findings_from(
-                "trusted_domains",
-                "https://get.acme.io/install.sh",
-                "curl -o x https://cdn.acme.io/tool.tgz"
-            )
-            .len(),
-            1
-        );
-        assert_eq!(
-            findings_from(
-                "trusted_domains",
-                "https://get.acme.io/install.sh",
-                "curl -o x https://acme.io/tool.tgz"
-            )
-            .len(),
-            1
-        );
-        // An unrelated host is still not trusted.
-        assert_eq!(
-            findings_from(
-                "trusted_domains",
-                "https://get.acme.io/install.sh",
-                "curl -o x https://evil.io/tool.tgz"
-            )
-            .len(),
-            0
-        );
-        // In pipe mode (no origin) only the allowlist applies.
-        assert_eq!(
-            findings_from(
-                "trusted_domains",
-                "<stdin>",
-                "curl -o x https://cdn.acme.io/tool.tgz"
-            )
-            .len(),
-            0
-        );
+    fn recognizes_the_scripts_own_publisher_domain() {
+        let origin = "https://get.acme.io/install.sh";
+        let warns = |from, src| !findings_from("trusted_domains", from, src).is_empty();
+        assert!(!warns(origin, "curl https://cdn.acme.io/tool.tgz"));
+        assert!(!warns(origin, "curl https://acme.io/tool.tgz"));
+        assert!(warns(origin, "curl https://evil.io/tool.tgz"));
+        assert!(warns("<stdin>", "curl https://cdn.acme.io/tool.tgz"));
     }
 }

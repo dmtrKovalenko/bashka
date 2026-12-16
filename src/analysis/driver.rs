@@ -37,7 +37,6 @@ fn stamp(
         Verdict::Dead(d) => (FlagKind::Dead, d),
         Verdict::Red(d) => (FlagKind::Red, d),
         Verdict::Yellow(d) => (FlagKind::Yellow, d),
-        Verdict::Green(d) => (FlagKind::Green, d),
     };
     detail.span = detail.span.take().or(fallback);
     out.push(Finding {

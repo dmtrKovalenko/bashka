@@ -1,47 +1,45 @@
 use crate::analysis::Flag;
-use crate::config::NoConfig;
+use crate::config::{NoConfig, base_name};
 use crate::model::{Detail, Verdict};
-use crate::parser::Command;
+use crate::parser::{Command, Ctx};
 use crate::register_flag;
 
-pub struct TlsHardening {
-    reported: bool,
+pub struct TlsHardening;
+
+fn hardened(c: &Command) -> bool {
+    let https_only = c.has_arg("--proto==https")
+        || c.args
+            .windows(2)
+            .any(|w| w[0].text == "--proto" && w[1].text == "=https");
+    https_only && (c.has_arg("--tlsv1.2") || c.has_arg("--tlsv1.3"))
 }
 
 impl Flag for TlsHardening {
-    fn visit_command(&mut self, c: &Command) -> Verdict {
-        let hardened = c.name == "curl"
-            && c.arg_texts()
-                .any(|a| a == "=https" || a == "--proto=https" || a == "--proto==https")
-            && c.arg_texts()
-                .any(|a| a.starts_with("--tlsv1.2") || a.starts_with("--tlsv1.3"));
-        if self.reported || !hardened {
-            return Verdict::Ignore;
+    fn finalize(&mut self, ctx: &Ctx) -> Verdict {
+        for c in ctx.commands().filter(|c| base_name(&c.name) == "curl") {
+            if hardened(c) || !super::network::urls(c, ctx).any(|u| crate::url::is_https(&u)) {
+                continue;
+            }
+            return Verdict::Yellow(
+                Detail::new(
+                    "curl does not explicitly require both HTTPS and TLS 1.2 or newer",
+                    "The allowed protocols and TLS versions may depend on local curl defaults.",
+                )
+                .at(c.span.clone())
+                .fix("Use curl --proto '=https' --tlsv1.2 for HTTPS downloads."),
+            );
         }
-        self.reported = true;
-        // Underline the actual hardening flag, not the whole `$(curl …)` word.
-        let span = c
-            .args
-            .iter()
-            .find(|w| w.text == "=https" || w.text.starts_with("--proto"))
-            .map_or_else(|| c.span.clone(), |w| w.span.clone());
-        Verdict::Green(
-            Detail::new(
-                "hardened TLS for downloads (`--proto '=https' --tlsv1.2`)",
-                "curl refuses redirects to plaintext HTTP and old TLS versions, closing the usual downgrade tricks.",
-            )
-            .at(span),
-        )
+        Verdict::Ignore
     }
 }
 
 register_flag! {
     id: "tls_hardening",
-    kind: Green,
+    kind: Yellow,
     category: Domain,
-    description: "curl pins HTTPS-only and TLS 1.2+ (`--proto '=https' --tlsv1.2`)",
+    description: "HTTPS curl downloads without explicit HTTPS-only and TLS 1.2+ options",
     config: NoConfig,
-    build: |_cfg, _shared| TlsHardening { reported: false },
+    build: |_cfg, _shared| TlsHardening,
 }
 
 #[cfg(test)]
@@ -49,15 +47,29 @@ mod tests {
     use super::super::testing::*;
 
     #[test]
-    fn detects_hardened_curl() {
-        assert!(fires(
-            "tls_hardening",
-            "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup.sh"
-        ));
+    fn only_warns_for_unhardened_https_downloads() {
+        let hardened = "curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o rustup.sh";
+        assert!(!fires("tls_hardening", hardened));
         assert!(!fires(
+            "tls_hardening",
+            "curl --proto==https --tlsv1.3 https://x.io"
+        ));
+        assert!(fires(
             "tls_hardening",
             "curl --tlsv1.2 -sSf https://x.io -o x"
         ));
-        assert!(!fires("tls_hardening", "curl -fsSL https://x.io -o x"));
+        assert!(fires("tls_hardening", "curl --proto '=https' https://x.io"));
+        assert_eq!(
+            titles(
+                "tls_hardening",
+                &format!("{hardened}\ncurl https://x.io\ncurl https://y.io")
+            )
+            .len(),
+            1
+        );
+        assert!(!fires(
+            "tls_hardening",
+            "curl --version\nwget https://x.io\ncurl http://x.io"
+        ));
     }
 }

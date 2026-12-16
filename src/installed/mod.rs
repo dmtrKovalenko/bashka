@@ -697,13 +697,7 @@ pub fn update(name_arg: &str, current: &Options) -> Result<i32> {
         ));
     }
     if opts.check {
-        return Ok(match session.check(source, url.to_string(), 0)? {
-            crate::policy::Outcome::Green => 0,
-            crate::policy::Outcome::Neutral => 1,
-            crate::policy::Outcome::Red => 2,
-            crate::policy::Outcome::StrongGate => 3,
-            crate::policy::Outcome::Critical => 4,
-        });
+        return Ok(session.check(source, url.to_string(), 0)?.check_exit_code());
     }
     let Some(approval) = session.vet(&source, url.to_string(), 0)? else {
         return Ok(1);

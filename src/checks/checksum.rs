@@ -1,109 +1,90 @@
 use crate::analysis::Flag;
-use crate::config::{NoConfig, Shared};
+use crate::config::{NoConfig, Shared, base_name};
 use crate::model::{Detail, Verdict};
 use crate::parser::{Command, Ctx};
 use crate::register_flag;
 
 pub struct Checksum {
     shared: Shared,
-    reported: bool,
-    signed: bool,
 }
 
-/// `sha256sum -c SUMS`, or `got=$(sha256sum file)` whose output is compared by the script.
-fn checks_digest(c: &Command) -> bool {
-    match c.name.as_str() {
+/// A digest comparison or signature check anywhere in the script suppresses the
+/// advisory. This does not prove which artifacts were checked.
+fn verifies(c: &Command) -> bool {
+    match base_name(&c.name) {
         "sha256sum" | "gsha256sum" | "sha512sum" | "shasum" | "b2sum" => {
             c.has_arg("-c") || c.has_arg("--check") || c.captured
         }
-        "openssl" => c.has_arg("dgst") && c.captured,
+        "openssl" => c.has_arg("dgst") && (c.captured || c.has_arg("-verify")),
+        "gpg" | "gpg2" => c.has_arg("--verify"),
+        "gpgv" => true,
+        "cosign" => c.has_arg("verify") || c.has_arg("verify-blob"),
+        "minisign" => c.short_flags().any(|f| f == 'V'),
         _ => false,
     }
 }
 
 impl Flag for Checksum {
-    fn visit_command(&mut self, c: &Command) -> Verdict {
-        self.signed |= super::verify::verifies(c).is_some();
-        if self.reported || !checks_digest(c) {
-            return Verdict::Ignore;
-        }
-        self.reported = true;
-        Verdict::Green(Detail::new(
-            format!("checks a download digest with `{}`", c.name),
-            "The downloaded artifact is hashed and compared against a published checksum before use.",
-        ))
-    }
-
     fn finalize(&mut self, ctx: &Ctx) -> Verdict {
-        let downloads_files = ctx
-            .commands()
-            .any(|c| self.shared.is_network(&c.name) && !c.captured && c.urls().next().is_some());
-        if self.reported || self.signed || !downloads_files {
+        if ctx.commands().any(verifies) {
             return Verdict::Ignore;
         }
+        let Some(download) = ctx.commands().find(|c| {
+            self.shared.is_network(&c.name)
+                && !c.captured
+                && super::network::urls(c, ctx).next().is_some()
+        }) else {
+            return Verdict::Ignore;
+        };
         Verdict::Yellow(
             Detail::new(
-                "downloads are never checksum- or signature-verified",
-                "Whatever the server (or anyone between you and it) returns is used as-is.",
+                "no checksum or signature verification found for downloads",
+                "A changed or corrupted download may be used without detection.",
             )
-            .fix("Publishers can ship a SHA256SUMS file next to releases and compare against it."),
+            .at(download.span.clone())
+            .fix(
+                "Check a pinned digest or verify the publisher's signature before using the file.",
+            ),
         )
     }
 }
 
 register_flag! {
     id: "checksum",
-    kind: Green,
+    kind: Yellow,
     category: Remote,
-    description: "Green: compares a checksum of downloads (sha256sum -c, $(shasum <file>)); yellow: downloads are unverified",
+    description: "Downloads files without a visible digest or signature check",
     config: NoConfig,
-    build: |_cfg, shared| Checksum { shared: shared.clone(), reported: false, signed: false },
+    build: |_cfg, shared| Checksum { shared: shared.clone() },
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
+    use crate::model::FlagKind;
 
     #[test]
-    fn detects_checksum_checks() {
-        assert!(fires("checksum", "sha256sum -c SHA256SUMS"));
-        assert!(fires(
-            "checksum",
-            "got=$(shasum -a 256 \"$f\" | cut -d' ' -f1)"
-        ));
-        assert!(fires("checksum", "hash=$(openssl dgst -sha256 \"$f\")"));
-        assert!(
-            !fires("checksum", "sha256sum tool.tar.gz"),
-            "printing a digest is not checking it"
-        );
-        assert!(!fires("checksum", "gpg --verify x.sig x"));
-    }
-
-    #[test]
-    fn yellow_when_downloads_are_unverified() {
-        use crate::model::FlagKind;
+    fn one_advisory_unless_a_digest_or_signature_is_checked() {
+        let src = "URL=https://x.io/$V/tool\ncurl -o tool \"$URL\"\n";
+        assert_eq!(kind("checksum", src), Some(FlagKind::Yellow));
         assert_eq!(
-            kind(
-                "checksum",
-                "curl -fsSL https://x.io/t.tgz -o t.tgz\ntar xzf t.tgz"
-            ),
-            Some(FlagKind::Yellow)
+            titles("checksum", &format!("{src}wget https://x.io/b")).len(),
+            1
         );
-        assert_eq!(
-            kind(
-                "checksum",
-                "curl -fsSL https://x.io/t.tgz -o t.tgz\nsha256sum -c SUMS"
-            ),
-            Some(FlagKind::Green)
-        );
-        assert_eq!(
-            kind(
-                "checksum",
-                "curl -fsSL https://x.io/t.tgz -o t.tgz\ngpg --verify t.sig t.tgz"
-            ),
-            None,
-            "signed is fine"
-        );
-        assert_eq!(kind("checksum", "echo no downloads"), None);
+        for check in [
+            "sha256sum -c SHA256SUMS",
+            "got=$(shasum -a 256 tool | cut -d' ' -f1)",
+            "hash=$(openssl dgst -sha256 tool)",
+            "gpg --verify tool.sig tool",
+            "gpgv tool.sig tool",
+            "cosign verify-blob --signature s tool",
+            "minisign -Vm tool -P key",
+            "openssl dgst -sha256 -verify key -signature sig tool",
+        ] {
+            assert!(!fires("checksum", &format!("{src}{check}")), "{check}");
+        }
+        assert!(fires("checksum", &format!("{src}sha256sum tool")));
+        assert!(!fires("checksum", "echo no downloads"));
+        assert!(!fires("checksum", "version=$(curl https://x.io/version)"));
     }
 }

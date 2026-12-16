@@ -1,7 +1,7 @@
 use crate::analysis::Flag;
 use crate::config::{Recommended, Shared};
 use crate::model::{Detail, Verdict};
-use crate::parser::{Assignment, Command, Word};
+use crate::parser::{Assignment, Command, Ctx, Word};
 use crate::register_flag;
 use crate::url;
 use serde::{Deserialize, Serialize};
@@ -53,13 +53,19 @@ pub struct DomainRefs {
 
 impl DomainRefs {
     fn problem(&self, u: &str) -> Option<(&'static str, &'static str)> {
-        let host = url::host(u)?;
-        if !url::is_https(u) {
+        if u.starts_with("http://") {
             return Some((
                 "plaintext HTTP download",
                 "Anyone on the network path can replace the response body.",
             ));
         }
+        if !url::is_https(u) {
+            return Some((
+                "unencrypted download",
+                "The transfer does not protect the payload against modification in transit.",
+            ));
+        }
+        let host = url::host(u)?;
         if url::is_ip_host(&host) {
             return Some((
                 "download from a raw IP address",
@@ -78,7 +84,12 @@ impl DomainRefs {
 
 impl DomainRefs {
     fn scan<'a>(&mut self, words: impl Iterator<Item = &'a Word>) -> Verdict {
-        for (word, u) in words.flat_map(|w| url::urls_in(&w.text).map(move |u| (w, u))) {
+        for (word, u) in words.flat_map(|w| {
+            let plain = w.text.starts_with("ftp://") || w.text.starts_with("git://");
+            url::urls_in(&w.text)
+                .chain(plain.then_some(w.text.as_str()))
+                .map(move |u| (w, u))
+        }) {
             if let Some((title, why)) = self
                 .problem(u)
                 .filter(|_| self.reported.insert(u.to_string()))
@@ -100,6 +111,20 @@ impl Flag for DomainRefs {
             return Verdict::Ignore;
         }
         self.scan(c.args.iter())
+    }
+
+    fn finalize(&mut self, ctx: &Ctx) -> Verdict {
+        if !ctx.forwarded
+            && let Some(origin) = ctx.origin.as_deref()
+            && origin.starts_with("http://")
+            && self.reported.insert(origin.to_owned())
+        {
+            return Verdict::Red(Detail::new(
+                "the installer itself was fetched over plaintext HTTP",
+                "Anyone on the network path could have changed the script before it reached bashka.",
+            ));
+        }
+        Verdict::Ignore
     }
 
     fn visit_assignment(&mut self, a: &Assignment) -> Verdict {
@@ -130,6 +155,13 @@ mod tests {
     #[test]
     fn http_ip_and_shorteners() {
         assert!(fires("domain_refs", "curl -o x http://x.io/a"));
+        assert!(fires("domain_refs", "curl http://${HOST}/a"));
+        assert!(fires("domain_refs", "wget ftp://x.io/a"));
+        assert!(fires("domain_refs", "git clone git://x.io/a"));
+        assert_eq!(
+            findings_from("domain_refs", "http://x.io/install", "echo hi").len(),
+            1
+        );
         assert!(fires("domain_refs", "wget -O x https://10.0.0.1/a"));
         assert!(fires("domain_refs", "curl -o x https://bit.ly/abc"));
         assert!(!fires("domain_refs", "curl -o x https://x.io/a"));

@@ -1,7 +1,8 @@
 use crate::analysis::Flag;
 use crate::config::Recommended;
+use crate::install_paths;
 use crate::model::{Detail, Verdict};
-use crate::parser::{Assignment, Command};
+use crate::parser::Ctx;
 use crate::register_flag;
 use serde::{Deserialize, Serialize};
 
@@ -32,61 +33,44 @@ impl Recommended for InstallDirCfg {
     }
 }
 
-const INSTALLERS: &[&str] = &["install", "cp", "mv", "ln", "mkdir"];
-
 pub struct InstallDir {
     dirs: Vec<String>,
-    reported: bool,
-}
-
-impl InstallDir {
-    /// `dir` appears as a whole path component, also inside `${VAR:-dir}` defaults.
-    fn matches(&self, text: &str) -> bool {
-        self.dirs.iter().any(|d| {
-            text.match_indices(d.as_str()).any(|(i, _)| {
-                let before = text[..i].chars().next_back();
-                let after = text[i + d.len()..].chars().next();
-                !matches!(before, Some(c) if c.is_alphanumeric() || "_.~/".contains(c))
-                    && matches!(after, None | Some('/' | '}' | '"' | '\'' | ' ' | ':'))
-            })
-        })
-    }
-
-    fn report(&mut self, span: crate::model::Span, what: &str) -> Verdict {
-        if self.reported {
-            return Verdict::Ignore;
-        }
-        self.reported = true;
-        Verdict::Green(
-            Detail::new(
-                format!("installs into a conventional directory: {what}"),
-                "Files land in a standard binary directory instead of being scattered or hidden.",
-            )
-            .at(span),
-        )
-    }
 }
 
 impl Flag for InstallDir {
-    fn visit_command(&mut self, c: &Command) -> Verdict {
-        if !INSTALLERS.contains(&c.name.as_str()) {
-            return Verdict::Ignore;
-        }
-        match c.args.iter().find(|w| self.matches(&w.text)) {
-            Some(w) => {
-                let text = w.text.clone();
-                self.report(w.span.clone(), &text)
+    fn finalize(&mut self, ctx: &Ctx) -> Verdict {
+        for c in ctx.commands().filter(|c| {
+            matches!(
+                crate::config::base_name(&c.name),
+                "install" | "cp" | "mv" | "ln"
+            )
+        }) {
+            for target in install_paths::targets(c) {
+                let path = install_paths::fold_all(ctx, &target.text);
+                // Copy, move and link also handle config files, libraries and backups.
+                // Only treat them as binary installs when they name a bin directory.
+                if crate::config::base_name(&c.name) != "install"
+                    && !path.split('/').any(|part| matches!(part, "bin" | "sbin"))
+                    && !target.text.to_ascii_uppercase().contains("BIN_DIR")
+                {
+                    continue;
+                }
+                if !["/", "~/", "$HOME/", "${HOME}/"]
+                    .iter()
+                    .any(|p| path.starts_with(p))
+                    || install_paths::is_temp(&path)
+                    || self
+                        .dirs
+                        .iter()
+                        .any(|d| std::path::Path::new(&path).starts_with(d))
+                {
+                    continue;
+                }
+                return Verdict::Yellow(Detail::new(
+                    format!("installs outside the usual binary directories (`{path}`)"),
+                    "Check that the destination is intentional and that the program will be on your PATH.",
+                ).at(target.span.clone()));
             }
-            None => Verdict::Ignore,
-        }
-    }
-
-    fn visit_assignment(&mut self, a: &Assignment) -> Verdict {
-        let looks_like_dir_var =
-            a.name.ends_with("DIR") || a.name.ends_with("PREFIX") || a.name.ends_with("PATH");
-        if looks_like_dir_var && self.matches(&a.value.text) {
-            let text = a.value.text.clone();
-            return self.report(a.span.clone(), &text);
         }
         Verdict::Ignore
     }
@@ -94,41 +78,41 @@ impl Flag for InstallDir {
 
 register_flag! {
     id: "install_dir",
-    kind: Green,
+    kind: Yellow,
     category: Path,
-    description: "Installs into /usr/local/bin or ~/.local/bin",
+    description: "Installs to a known path outside the configured binary directories",
     config: InstallDirCfg,
-    build: |cfg, _shared| InstallDir { dirs: cfg.dirs, reported: false },
+    build: |cfg, _shared| InstallDir { dirs: cfg.dirs },
 }
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use super::super::testing::*;
 
     #[test]
-    fn recognizes_conventional_install_targets() {
+    fn checks_only_visible_install_destinations() {
+        assert!(fires("install_dir", "cp tool /opt/tool/bin/tool"));
         assert!(fires(
+            "install_dir",
+            "DIR=/opt/tools\ninstall tool $DIR/tool"
+        ));
+        assert!(fires(
+            "install_dir",
+            "install /usr/local/bin/t /usr/local/binary/t"
+        ));
+        assert!(!fires(
             "install_dir",
             "install -m755 tool /usr/local/bin/tool"
         ));
-        assert!(fires(
+        assert!(!fires(
             "install_dir",
-            "BIN_DIR=\"$HOME/.local/bin\"\nmkdir -p \"$BIN_DIR\""
+            "DIR=$HOME/.local/bin\ncp tool $DIR/tool"
         ));
-        assert!(!fires("install_dir", "cp tool /opt/tool/bin/tool"));
-        assert!(fires("install_dir", "BIN_DIR=${BIN_DIR:-/usr/local/bin}"));
-        assert!(fires(
+        assert!(!fires(
             "install_dir",
-            "INSTALL_PATH=\"${MISE_INSTALL_PATH:-$HOME/.local/bin/mise}\""
+            "mkdir -p /opt/data\ncp tool /tmp/tool"
         ));
-        assert_eq!(
-            titles(
-                "install_dir",
-                "mkdir -p /usr/local/bin\ncp a /usr/local/bin/a"
-            )
-            .len(),
-            1
-        );
+        assert!(!fires("install_dir", "mv ~/.zshrc ~/.zshrc.backup"));
+        assert!(!fires("install_dir", "echo hi\ninstall tool $UNKNOWN"));
     }
 }

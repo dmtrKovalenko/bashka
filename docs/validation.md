@@ -1,71 +1,71 @@
-# Corpus validation (2026-09-18)
+# Corpus validation (2026-12-16)
 
 `bashka --check` (verdict taken from the exit code) over every installer in `installers.toml`, with `follow_remote = "always"`; nothing is executed.
 
-The harness feeds each script on stdin without a real `curl`, so origin-based trust is not exercised: installers served from a vanity domain show NEUTRAL here but are GREEN under real `curl <url> | bashka` use.
+The harness supplies the top-level script on stdin without its origin URL. In a live pipeline, detecting the origin can suppress a `trusted_domains` advisory for same-site downloads.
 
-Verdicts: DEAD 2, RED 16, NEUTRAL 13, GREEN 30.
+Verdicts: DEAD 2, RED 16, YELLOW 43, CLEAN 0.
 
 | installer | verdict | layers | findings | notes |
 |---|---|---|---|---|
-| k3s | DEAD | 1 | checksum, cleanup_artifacts, https_only, install_dir, many_downloads, mutable_refs, obfuscation, persistence, privilege_escalation, staged_installer, trusted_domains×2 |  |
-| pulumi | DEAD | 1 | cleanup_artifacts, https_only, many_downloads, privilege_escalation, trusted_domains×2 |  |
-| atuin | RED | 1 | https_only, mutable_refs, privilege_escalation, sensitive_write×2, tls_hardening, trusted_domains |  |
-| bun | RED | 1 | https_only, privilege_escalation, staged_installer, strict_mode, trusted_domains |  |
-| cargo-binstall | RED | 1 | https_only, mutable_refs, privilege_escalation, staged_installer, strict_mode, tls_hardening, trusted_domains |  |
-| clickhouse | RED | 1 | https_only, many_downloads, not_a_script |  |
-| croc | RED | 1 | https_only, not_a_script |  |
-| deno | RED | 1 | https_only, privilege_escalation, staged_installer |  |
-| fermyon-spin | RED | 1 | https_only, privilege_escalation, staged_installer, strict_mode, trusted_domains |  |
-| flux | RED | 1 | cleanup_artifacts, https_only, install_dir, obfuscation, privilege_escalation, trusted_domains×2 |  |
-| infisical | RED | 1 | checksum, cleanup_artifacts, https_only, obfuscation×2, package_repos, privilege_escalation |  |
-| n | RED | 1 | https_only, package_managers, privilege_escalation |  |
-| pnpm | RED | 1 | checksum, cleanup_artifacts, https_only, privilege_escalation, staged_installer, trusted_domains, verify |  |
-| pyenv | RED | 2 | checksum, https_only×2, mutable_refs, privilege_escalation×2, remote_exec, trusted_domains×2 |  |
-| rustup | RED | 1 | https_only, privilege_escalation, staged_installer, tls_hardening |  |
-| rye | RED | 1 | cleanup_artifacts, https_only, privilege_escalation, staged_installer, strict_mode, trusted_domains |  |
-| uv | RED | 1 | checksum, https_only, privilege_escalation, staged_installer, trusted_domains |  |
-| wasmer | RED | 1 | https_only, obfuscation×5, privilege_escalation, trusted_domains×2 |  |
-| docker | NEUTRAL | 1 | https_only, many_downloads |  |
-| duckdb | NEUTRAL | 1 | https_only, many_downloads, privilege_escalation |  |
-| fisher | NEUTRAL | 1 |  |  |
-| flyctl | NEUTRAL | 1 | https_only, privilege_escalation |  |
-| heroku | NEUTRAL | 1 | https_only, install_dir, privilege_escalation |  |
-| jabba | NEUTRAL | 1 | https_only, mutable_refs, trusted_domains |  |
-| oh-my-fish | NEUTRAL | 1 |  | <stdin>: shebang `fish` is not a bash dialect; findings may be incomplete |
-| oh-my-zsh | NEUTRAL | 1 | https_only, privilege_escalation, trusted_domains |  |
-| tailscale | NEUTRAL | 1 | checksum, https_only, many_downloads, package_repos, persistence, privilege_escalation |  |
-| tilt | NEUTRAL | 1 | cleanup_artifacts, install_dir, privilege_escalation |  |
-| volta | NEUTRAL | 1 | checksum, https_only, privilege_escalation |  |
-| zoxide | NEUTRAL | 1 | https_only, mutable_refs, privilege_escalation, trusted_domains |  |
-| zplug | NEUTRAL | 1 |  |  |
-| bob | GREEN | 1 | https_only, install_dir, mutable_refs, privilege_escalation, trusted_domains |  |
-| chezmoi | GREEN | 1 | checksum, cleanup_artifacts, https_only, privilege_escalation, trusted_domains |  |
-| dagger | GREEN | 1 | checksum, cleanup_artifacts, https_only, privilege_escalation, trusted_domains |  |
-| devbox | GREEN | 1 | https_only, install_dir, many_downloads, privilege_escalation, strict_mode, trusted_domains |  |
-| eget | GREEN | 1 | checksum, https_only, mutable_refs, privilege_escalation, trusted_domains |  |
-| fnm | GREEN | 1 | https_only, mutable_refs, privilege_escalation, trusted_domains |  |
-| grype | GREEN | 1 | checksum, cleanup_artifacts, https_only, many_downloads, privilege_escalation, trusted_domains×2 |  |
-| gvm | GREEN | 1 | https_only, privilege_escalation, trusted_domains |  |
-| helm | GREEN | 1 | cleanup_artifacts, https_only, many_downloads, mutable_refs×2, privilege_escalation, trusted_domains×2, verify |  |
-| homebrew | GREEN | 1 | cleanup_artifacts, https_only, privilege_escalation, trusted_domains |  |
-| just | GREEN | 1 | cleanup_artifacts, https_only, mutable_refs, privilege_escalation, strict_mode, tls_hardening, trusted_domains×2 |  |
-| k3d | GREEN | 1 | checksum, cleanup_artifacts, https_only, privilege_escalation, tls_hardening, trusted_domains |  |
-| kustomize | GREEN | 1 | cleanup_artifacts, https_only, privilege_escalation, trusted_domains |  |
-| mcfly | GREEN | 1 | cleanup_artifacts, https_only, install_name, mutable_refs, privilege_escalation, trusted_domains×2 |  |
-| meilisearch | GREEN | 1 | cleanup_artifacts, https_only, privilege_escalation, trusted_domains×2 |  |
-| mise | GREEN | 1 | cleanup_artifacts, https_only, privilege_escalation, trusted_domains |  |
-| nix | GREEN | 1 | checksum, cleanup_artifacts, https_only, privilege_escalation |  |
-| nvm | GREEN | 1 | https_only, privilege_escalation, trusted_domains×2 |  |
-| ollama | GREEN | 1 | checksum, cleanup_artifacts, https_only, install_dir, many_downloads, package_repos, persistence, privilege_escalation |  |
-| railway | GREEN | 1 | cleanup_artifacts, https_only, mutable_refs, privilege_escalation, trusted_domains×2 |  |
-| rke2 | GREEN | 1 | checksum, cleanup_artifacts, https_only, many_downloads, persistence, privilege_escalation, trusted_domains |  |
-| sdkman | GREEN | 1 | cleanup_artifacts, https_only, privilege_escalation |  |
-| sentry-cli | GREEN | 1 | cleanup_artifacts, https_only, install_dir, privilege_escalation |  |
-| starship | GREEN | 1 | https_only, install_dir, privilege_escalation, trusted_domains |  |
-| surrealdb | GREEN | 1 | https_only, install_dir, privilege_escalation |  |
-| syft | GREEN | 1 | checksum, cleanup_artifacts, https_only, many_downloads, privilege_escalation, trusted_domains×2 |  |
-| trivy | GREEN | 1 | checksum, cleanup_artifacts, https_only, privilege_escalation, trusted_domains |  |
-| wasmedge | GREEN | 1 | https_only, mutable_refs, privilege_escalation, trusted_domains |  |
-| wasmtime | GREEN | 1 | checksum, https_only, mutable_refs, privilege_escalation, trusted_domains |  |
-| zinit | GREEN | 1 | cleanup_artifacts, https_only, privilege_escalation, trusted_domains |  |
+| k3s | DEAD | 1 | many_downloads, mutable_refs, obfuscation, persistence, privilege_escalation, staged_installer, strict_mode |  |
+| pulumi | DEAD | 1 | checksum, cleanup_artifacts, many_downloads, strict_mode, tls_hardening, trusted_domains |  |
+| atuin | RED | 1 | mutable_refs, sensitive_write×2 |  |
+| bun | RED | 1 | staged_installer |  |
+| cargo-binstall | RED | 1 | cleanup_artifacts, mutable_refs, staged_installer |  |
+| clickhouse | RED | 1 | many_downloads, not_a_script, strict_mode |  |
+| croc | RED | 1 | not_a_script, strict_mode |  |
+| deno | RED | 1 | checksum, staged_installer, strict_mode, tls_hardening, trusted_domains |  |
+| fermyon-spin | RED | 1 | checksum, staged_installer, tls_hardening |  |
+| flux | RED | 1 | obfuscation, strict_mode |  |
+| infisical | RED | 1 | checksum, obfuscation×2, package_repos, strict_mode, tls_hardening, trusted_domains |  |
+| pyenv | RED | 1 | checksum, mutable_refs, remote_exec, strict_mode, tls_hardening | The harness could not fetch the [forwarded script](https://raw.githubusercontent.com/pyenv/pyenv-installer/master/bin/pyenv-installer). A separate scan found only `strict_mode`. |
+| rustup | RED | 1 | staged_installer, strict_mode |  |
+| rye | RED | 1 | staged_installer |  |
+| sentry-cli | RED | 1 | checksum, privilege_escalation, staged_installer, tls_hardening, trusted_domains |  |
+| surrealdb | RED | 1 | staged_installer, strict_mode |  |
+| uv | RED | 1 | staged_installer, strict_mode |  |
+| wasmer | RED | 1 | cleanup_artifacts, obfuscation×5, strict_mode, tls_hardening |  |
+| bob | YELLOW | 1 | mutable_refs, strict_mode, tls_hardening |  |
+| chezmoi | YELLOW | 1 | strict_mode |  |
+| dagger | YELLOW | 1 | strict_mode, tls_hardening, trusted_domains |  |
+| devbox | YELLOW | 1 | cleanup_artifacts, many_downloads, privilege_escalation |  |
+| docker | YELLOW | 1 | many_downloads, strict_mode |  |
+| duckdb | YELLOW | 1 | many_downloads, strict_mode, tls_hardening, trusted_domains |  |
+| eget | YELLOW | 1 | checksum, mutable_refs, tls_hardening |  |
+| fisher | YELLOW | 1 | strict_mode |  |
+| flyctl | YELLOW | 1 | install_dir, strict_mode, tls_hardening, trusted_domains |  |
+| fnm | YELLOW | 1 | cleanup_artifacts, mutable_refs, strict_mode |  |
+| grype | YELLOW | 1 | many_downloads, strict_mode |  |
+| gvm | YELLOW | 1 | strict_mode |  |
+| helm | YELLOW | 1 | many_downloads, mutable_refs×2, privilege_escalation, strict_mode, tls_hardening, trusted_domains |  |
+| heroku | YELLOW | 1 | privilege_escalation, strict_mode |  |
+| homebrew | YELLOW | 1 | privilege_escalation, strict_mode |  |
+| jabba | YELLOW | 1 | mutable_refs, strict_mode |  |
+| just | YELLOW | 1 | mutable_refs |  |
+| k3d | YELLOW | 1 | strict_mode |  |
+| kustomize | YELLOW | 1 | strict_mode |  |
+| mcfly | YELLOW | 1 | install_name, mutable_refs, strict_mode, tls_hardening |  |
+| meilisearch | YELLOW | 1 | checksum, strict_mode, tls_hardening |  |
+| mise | YELLOW | 1 | tls_hardening, trusted_domains |  |
+| n | YELLOW | 1 | strict_mode |  |
+| nix | YELLOW | 1 | strict_mode |  |
+| nvm | YELLOW | 1 | strict_mode |  |
+| oh-my-fish | YELLOW | 1 | strict_mode | <stdin>: shebang `fish` is not a bash dialect; findings may be incomplete |
+| oh-my-zsh | YELLOW | 1 | privilege_escalation, strict_mode |  |
+| ollama | YELLOW | 1 | checksum, many_downloads, package_repos, persistence, privilege_escalation, tls_hardening, trusted_domains |  |
+| pnpm | YELLOW | 1 | strict_mode |  |
+| railway | YELLOW | 1 | cleanup_artifacts, many_downloads, mutable_refs, privilege_escalation, strict_mode, tls_hardening |  |
+| rke2 | YELLOW | 1 | many_downloads, persistence, strict_mode |  |
+| sdkman | YELLOW | 1 | checksum, strict_mode, tls_hardening, trusted_domains |  |
+| starship | YELLOW | 1 | cleanup_artifacts, privilege_escalation |  |
+| syft | YELLOW | 1 | many_downloads, strict_mode |  |
+| tailscale | YELLOW | 1 | checksum, many_downloads, package_repos, persistence, privilege_escalation, tls_hardening, trusted_domains |  |
+| tilt | YELLOW | 1 | privilege_escalation, strict_mode |  |
+| trivy | YELLOW | 1 | strict_mode |  |
+| volta | YELLOW | 1 | checksum, cleanup_artifacts, strict_mode, tls_hardening, trusted_domains |  |
+| wasmedge | YELLOW | 1 | mutable_refs, strict_mode |  |
+| wasmtime | YELLOW | 1 | checksum, cleanup_artifacts, mutable_refs, strict_mode, tls_hardening |  |
+| zinit | YELLOW | 1 | checksum, cleanup_artifacts, strict_mode, tls_hardening |  |
+| zoxide | YELLOW | 1 | cleanup_artifacts, mutable_refs, privilege_escalation, strict_mode, tls_hardening |  |
+| zplug | YELLOW | 1 | strict_mode |  |

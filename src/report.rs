@@ -1,5 +1,5 @@
 use crate::model::{Finding, FlagKind};
-use crate::policy::{self, Outcome, Score};
+use crate::policy::{Outcome, Score};
 use crate::ui::{self, Icons, paint};
 use annotate_snippets::{AnnotationKind, Group, Level, Renderer, Snippet};
 use std::fmt::Write;
@@ -13,11 +13,10 @@ pub struct Layer {
     pub findings: Vec<Finding>,
 }
 
-/// Least to most severe, so findings render green, then yellow, red, dead. Scrolling up from the
+/// Least to most severe, so findings render yellow, red, then dead. Scrolling up from the
 /// verdict line at the bottom, the reader meets the most serious findings first.
 fn severity_rank(kind: FlagKind) -> u8 {
     match kind {
-        FlagKind::Green => 0,
         FlagKind::Yellow => 1,
         FlagKind::Red => 2,
         FlagKind::Dead => 3,
@@ -37,7 +36,6 @@ pub fn render(layers: &[Layer], icons: &Icons) -> String {
     let dead_renderer = mk(Renderer::styled().error(ui::RED));
     let red_renderer = mk(Renderer::styled().error(ui::RED));
     let yellow_renderer = mk(Renderer::styled().warning(ui::YELLOW).context(ui::YELLOW));
-    let green_renderer = mk(Renderer::styled().info(ui::GREEN).context(ui::GREEN));
     let mut out = String::new();
     for layer in layers {
         let indent = "  ".repeat(layer.depth);
@@ -64,7 +62,6 @@ pub fn render(layers: &[Layer], icons: &Icons) -> String {
                 FlagKind::Dead => &dead_renderer,
                 FlagKind::Red => &red_renderer,
                 FlagKind::Yellow => &yellow_renderer,
-                FlagKind::Green => &green_renderer,
             };
             let text = renderer.render(&[group(layer, finding, icons)]);
             for line in text.lines() {
@@ -76,37 +73,35 @@ pub fn render(layers: &[Layer], icons: &Icons) -> String {
     out
 }
 
-/// The closing line: counts, then the verdict. A green verdict reads as the action about to
-/// happen unless `check_only`. E.g. `✅ 4  🚩 0  INSTALLING | looks like a good script`.
-pub fn verdict(layers: &[Layer], outcome: Outcome, check_only: bool, icons: &Icons) -> String {
-    let all: Vec<Finding> = layers
-        .iter()
-        .flat_map(|l| l.findings.iter().cloned())
-        .collect();
+/// The closing line shows counts and the verdict.
+pub fn verdict(
+    layer_count: usize,
+    score: Score,
+    outcome: Outcome,
+    check_only: bool,
+    icons: &Icons,
+) -> String {
     let Score {
         deaths,
         reds,
         yellows,
-        greens,
-    } = policy::tally(&all);
+        ..
+    } = score;
     let text = match outcome {
         Outcome::Critical => paint(ui::RED, "DANGER | critically malicious, do not run"),
-        Outcome::Green if check_only => paint(ui::GREEN, "GREEN | looks like a good script"),
-        Outcome::Green => paint(ui::GREEN, "INSTALLING | looks like a good script"),
-        Outcome::Neutral => paint(
-            ui::YELLOW,
-            "NEUTRAL | nothing alarming, little to vouch for it",
-        ),
+        Outcome::Clean if check_only => paint(ui::BOLD, "CLEAN | no findings"),
+        Outcome::Clean => paint(ui::BOLD, "INSTALLING | no findings"),
+        Outcome::Yellow => paint(ui::YELLOW, "YELLOW | review the advisories above"),
         Outcome::Red => paint(ui::RED, "RED | review the findings above"),
         Outcome::StrongGate => paint(
             ui::RED,
             "RED | multiple red flags, explicit confirmation required",
         ),
     };
-    let layers_note = if layers.len() > 1 {
+    let layers_note = if layer_count > 1 {
         format!(
             "  {}",
-            paint(ui::DIM, format!("across {} layers", layers.len()))
+            paint(ui::DIM, format!("across {layer_count} layers"))
         )
     } else {
         String::new()
@@ -117,9 +112,7 @@ pub fn verdict(layers: &[Layer], outcome: Outcome, check_only: bool, icons: &Ico
         String::new()
     };
     format!(
-        "{dead}{} {}  {} {}  {} {}  {text}{layers_note}\n",
-        icons.green,
-        paint(ui::GREEN, greens),
+        "{dead}{} {}  {} {}  {text}{layers_note}\n",
         icons.yellow,
         paint(ui::YELLOW, yellows),
         icons.red,
@@ -139,10 +132,6 @@ fn group<'a>(layer: &'a Layer, f: &'a Finding, icons: &Icons) -> Group<'a> {
         ),
         FlagKind::Yellow => (
             Level::WARNING.with_name(format!("{} ", icons.yellow)),
-            AnnotationKind::Context,
-        ),
-        FlagKind::Green => (
-            Level::INFO.with_name(format!("{} ", icons.green)),
             AnnotationKind::Context,
         ),
     };

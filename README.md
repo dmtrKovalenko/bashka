@@ -48,8 +48,19 @@ However you installed it, bashka manages itself: `bashka update bashka` re-runs 
 
 ## Flags
 
-Findings come in four kinds: 💀 **💀** (critically malicious, blocks hard), 🚩 **red** (dangerous),
-🟡 **yellow** (advisory, never changes the verdict), ✅ **green** (good-citizen signal).
+Bashka reports risks and missing safeguards. A check that passes stays silent.
+A clean scan means the enabled checks found nothing. It does not guarantee the script is safe.
+
+| `--check` exit | Result | Default behavior when running a script |
+| --- | --- | --- |
+| 0 | Clean | Run without a prompt |
+| 1 | 🟡 Yellow advisories only | Ask before running |
+| 2 | 🚩 Red | Ask for review |
+| 3 | 🚩 Multiple or heavily weighted reds | Require explicit confirmation or `--force` |
+| 4 | 💀 Critical | Block automatic execution even with `--force` |
+
+Only red findings count toward `policy.strong_gate_reds` (default 3).
+Yellow findings never add up to a red. Bashka checks all analyzed layers together.
 
 | kind   | id                     | what it looks for                                                                                                                                                       |
 | ------ | ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -57,18 +68,9 @@ Findings come in four kinds: 💀 **💀** (critically malicious, blocks hard), 
 | 💀   | `credential_theft`     | reads SSH keys, cloud credentials, `.netrc`, the keychain                                                                                                               |
 | 💀   | `exfiltration`         | environment or secrets sent to the network (`env \| curl`, `curl -d "$TOKEN"`)                                                                                          |
 | 💀   | `reverse_shell`        | backdoors: `/dev/tcp`, `nc -e`, `socat EXEC`, `mkfifo` pipe-to-shell                                                                                                    |
-| 🟢  | `checksum`             | download digest checked: `sha256sum -c`, `$(shasum …)` compared, `openssl dgst`                                                                                         |
-| 🟢  | `cleanup_artifacts`    | `trap … EXIT`, or `rm` of a `mktemp` path                                                                                                                               |
-| 🟢  | `https_only`           | every download URL uses HTTPS                                                                                                                                           |
-| 🟢  | `install_dir`          | installs into `/usr/local/bin` or `~/.local/bin`                                                                                                                        |
-| 🟢  | `privilege_escalation` | (🟢) never escalates; (🟡) uses `sudo`/`doas`. Some scripts genuinly need sudo and you will be prompted for it.                                                                                                                   |
-| 🟢  | `strict_mode`          | `set -euo pipefail`                                                                                                                                                     |
-| 🟢  | `tls_hardening`        | curl pins HTTPS-only and TLS 1.2+ (`--proto '=https' --tlsv1.2`)                                                                                                        |
-| 🟢  | `trusted_domains`      | HTTPS downloads from GitHub, or the same domain the script was fetched from                                                                                             |
-| 🟢  | `verify`               | signature verified: `gpg --verify`, `cosign`, `minisign`, `openssl dgst -verify`                                                                                        |
 | 🔴    | `anti_forensics`       | hides tracks: `HISTFILE=/dev/null`, `history -c`, log truncation, `journalctl --vacuum`, killing EDR/audit agents                                                       |
 | 🔴    | `banned_commands`      | `rm -rf /`, `dd of=/dev/*`, `mkfs`, fork bomb, `chmod -R 777`                                                                                                           |
-| 🔴    | `domain_refs`          | plaintext HTTP, raw-IP hosts, URL shorteners                                                                                                                            |
+| 🔴    | `domain_refs`          | plaintext HTTP (including the installer source when known), FTP, git://, raw-IP hosts, URL shorteners                                                                   |
 | 🔴    | `env_hijack`           | hijacks auto-run hooks: `BASH_ENV`/`PROMPT_COMMAND`/`LD_PRELOAD`/`NODE_OPTIONS --require`, `sitecustomize.py`                             |
 | 🔴    | `git_hooks`            | repoints git execution: `core.hooksPath`, `core.fsmonitor`, `alias.x '!cmd'`, or writes into `.git/hooks`                                                               |
 | 🔴    | `insecure_tls`         | certificate checks off: `curl -k`, `--no-check-certificate`, `GIT_SSL_NO_VERIFY`                                                                                        |
@@ -92,7 +94,13 @@ Findings come in four kinds: 💀 **💀** (critically malicious, blocks hard), 
 | 🔴    | `unicode_tricks`       | invisible, bidi, or homoglyph characters in a command name or URL, or a punycode host                                                                                   |
 | 🔴    | `unsafe_rm`            | `rm -rf "$VAR/"` where the variable may be empty and there is no guard or `set -u`                                                                                      |
 | 🔴    | `upload_exfil`         | uploads files (`curl -T`, `-F @file`, `--data @file`), copies out via scp/rsync, or DNS-exfil via `dig $(…)`                                                            |
-| 🟡 | `checksum`             | green if checks a digest, yellow if downloads are unverified                                                                                                              |
+| 🟡 | `checksum`             | downloads with no visible checksum or signature check (GPG, cosign, minisign or OpenSSL)                                                                                |
+| 🟡 | `cleanup_artifacts`    | creates a path with `mktemp` and leaves no visible cleanup for that path                                                                                                |
+| 🟡 | `install_dir`          | installs outside the configured binary directories (by default `/usr/local/bin` and `~/.local/bin`)                                                                     |
+| 🟡 | `privilege_escalation` | uses `sudo` or `doas`                                                                                                                                                   |
+| 🟡 | `strict_mode`          | omits `errexit`, `nounset` or `pipefail` (the last is optional for `sh` and `dash` scripts)                                                                             |
+| 🟡 | `tls_hardening`        | uses curl over HTTPS without explicitly requiring both HTTPS and TLS 1.2 or newer (`--proto '=https' --tlsv1.2`)                                                        |
+| 🟡 | `trusted_domains`      | downloads over HTTPS from outside the publisher allowlist and the script’s own domain                                                                                   |
 | 🟡 | `many_downloads`       | fetches from more than `limit` distinct URLs (default 2)                                                                                                                |
 | 🟡 | `mutable_refs`         | downloads from `master`/`main`/`HEAD`/`latest` instead of a pinned version                                                                                              |
 | 🟡 | `package_repos`        | adds apt/yum/zypper repositories or signing keys                                                                                                                        |
@@ -154,6 +162,7 @@ trusted_domains = { additional_domains = ["get.example.com"] }
 
 [interaction]
 on_red        = "ask"      # ask | abort | proceed
+on_yellow     = "ask"      # ask | abort | proceed
 follow_remote = "always"   # ask | always | never
 descend       = "hybrid"   # hybrid | fetch_ahead | shim
 max_depth     = 5
@@ -163,12 +172,18 @@ icons      = "emoji"       # emoji | nerd | ascii
 animations = true          # spinners while fetching forwards and on hand-off
 ```
 
+To run yellow-only scripts without prompting, set `interaction.on_yellow = "proceed"`.
+Older configurations still load. `on_neutral` supplies the default for `on_yellow` if absent.
+Bashka ignores `policy.green_min` and the retired `https_only` and `verify` toggles.
+Use `domain_refs` for plaintext downloads and `checksum` for missing verification.
+
 ## Limitations
 
 - Bash is Turing-complete. Even though we try to detect obfuscation it can evade static analysis.
 - The shim intercepts `bash`/`sh` resolved through `PATH` but `/bin/bash` bypasses it.
 - `trusted_domains` keeps a deliberately strict allowlist (GitHub only). Everything else is
-  trusted only when it matches the domain the script was fetched from. Trusted domains can be modified via cofig using `trusted_domains = { additional_domains = ["get.acme.io"] }`.
+  checked against the source domain when Bashka can detect it. Add publishers with `trusted_domains = { additional_domains = ["get.acme.io"] }`.
+- Cleanup and verification checks are heuristics. Bashka cannot prove that cleanup runs on every exit or that a digest or signature covers every download.
 - A server may serve different bytes at run time than at fetch-ahead.
 - The install registry only sees executables that land in the watched directories. If bashka couldn't detect where the binaries went, but you still approved it - we won't be able to manage and uninstall the binary
 

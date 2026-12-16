@@ -8,13 +8,12 @@ shells = ["bash", "sh", "zsh", "dash", "ksh"]
 
 [interaction]
 on_red        = "ask"     # ask | abort | proceed
-on_neutral    = "ask"     # ask | abort | proceed  (no reds, but too few greens)
+on_yellow     = "ask"     # ask | abort | proceed  (yellow flags only)
 follow_remote = "ask"     # ask | always | never
 descend       = "hybrid"  # hybrid | fetch_ahead | shim
 max_depth     = 5
 
 [policy]
-green_min        = 3      # greens needed to auto-run when there are no reds
 strong_gate_reds = 3      # reds from which --force / explicit confirmation is required
 
 [ui]

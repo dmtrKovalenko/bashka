@@ -90,7 +90,7 @@ pub fn destinations(ctx: &Ctx, home: Option<&Path>) -> Vec<Destination> {
     out
 }
 
-fn is_temp(text: &str) -> bool {
+pub(crate) fn is_temp(text: &str) -> bool {
     TEMP_MARKERS.iter().any(|m| text.contains(m))
 }
 
@@ -216,7 +216,7 @@ pub fn delegates_to_download(ctx: &Ctx) -> bool {
 }
 
 /// The arguments of `c` that name a destination.
-fn targets(c: &Command) -> Vec<&crate::parser::Word> {
+pub(crate) fn targets(c: &Command) -> Vec<&crate::parser::Word> {
     let (name, args) = unwrap(c);
     let name = name.rsplit('/').next().unwrap_or(name);
     match name {

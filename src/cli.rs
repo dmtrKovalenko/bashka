@@ -31,7 +31,7 @@ pub struct Options {
     /// Proceed past the strong gate (3+ red flags).
     #[arg(long)]
     pub force: bool,
-    /// Analyze and report only, never run. Exit code: 0 green, 1 neutral, 2 red, 3 strong gate.
+    /// Analyze and report only, never run. Exit codes are 0 clean, 1 yellow, 2 red, 3 strong gate, 4 critical.
     #[arg(long, conflicts_with_all = ["yes", "force"])]
     pub check: bool,
     /// Maximum chain depth to follow.

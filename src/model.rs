@@ -5,9 +5,7 @@ pub enum FlagKind {
     /// Critically malicious: exfiltration, backdoors, credential theft. Forces a blocking gate.
     Dead,
     Red,
-    /// Advisory: shown and counted, never changes the verdict.
     Yellow,
-    Green,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +71,6 @@ pub enum Verdict {
     Dead(Detail),
     Red(Detail),
     Yellow(Detail),
-    Green(Detail),
 }
 
 /// A `Detail` stamped by the driver with its origin.

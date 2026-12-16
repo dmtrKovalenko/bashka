@@ -4,59 +4,55 @@ use crate::model::{Finding, FlagKind};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
     Critical,
-    Green,
-    Neutral,
+    Clean,
+    Yellow,
     Red,
     StrongGate,
 }
+
+impl Outcome {
+    pub fn check_exit_code(self) -> i32 {
+        match self {
+            Self::Clean => 0,
+            Self::Yellow => 1,
+            Self::Red => 2,
+            Self::StrongGate => 3,
+            Self::Critical => 4,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Score {
     pub deaths: u32,
     pub reds: u32,
+    red_weight: u32,
     pub yellows: u32,
-    pub greens: u32,
 }
 
-pub fn tally(findings: &[Finding]) -> Score {
-    findings.iter().fold(Score::default(), |mut s, f| {
+pub fn tally<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> Score {
+    findings.into_iter().fold(Score::default(), |mut s, f| {
         match f.kind {
             FlagKind::Dead => s.deaths += 1,
-            FlagKind::Red => s.reds += 1,
+            FlagKind::Red => {
+                s.reds += 1;
+                s.red_weight += u32::from(f.weight);
+            }
             FlagKind::Yellow => s.yellows += 1,
-            FlagKind::Green => s.greens += 1,
-        }
-        s
-    })
-}
-
-pub fn score(findings: &[Finding]) -> Score {
-    findings.iter().fold(Score::default(), |mut s, f| {
-        match f.kind {
-            FlagKind::Dead => s.deaths += u32::from(f.weight),
-            FlagKind::Red => s.reds += u32::from(f.weight),
-            FlagKind::Yellow => s.yellows += u32::from(f.weight),
-            FlagKind::Green => s.greens += u32::from(f.weight),
         }
         s
     })
 }
 
 impl Policy {
-    /// Yellows are advisory and do not move the outcome; any death is Critical.
-    pub fn judge(&self, findings: &[Finding]) -> Outcome {
-        let Score {
-            deaths,
-            reds,
-            greens,
-            ..
-        } = score(findings);
-        if deaths > 0 {
+    pub fn judge(&self, score: Score) -> Outcome {
+        if score.deaths > 0 {
             return Outcome::Critical;
         }
-        match reds {
-            0 if greens >= self.green_min => Outcome::Green,
-            0 => Outcome::Neutral,
-            r if r >= self.strong_gate_reds => Outcome::StrongGate,
+        match score.reds {
+            0 if score.yellows == 0 => Outcome::Clean,
+            0 => Outcome::Yellow,
+            _ if score.red_weight >= self.strong_gate_reds => Outcome::StrongGate,
             _ => Outcome::Red,
         }
     }
@@ -79,36 +75,24 @@ mod tests {
 
     #[test]
     fn thresholds() {
-        let p = Policy::default();
+        let judge = |findings: &[Finding]| Policy::default().judge(tally(findings));
+        assert_eq!(judge(&[]), Outcome::Clean);
+        assert_eq!(judge(&[f(FlagKind::Yellow)]), Outcome::Yellow);
+        assert_eq!(judge(&vec![f(FlagKind::Yellow); 10]), Outcome::Yellow);
         assert_eq!(
-            p.judge(&[f(FlagKind::Green), f(FlagKind::Green), f(FlagKind::Green)]),
-            Outcome::Green
-        );
-        assert_eq!(p.judge(&[f(FlagKind::Green)]), Outcome::Neutral);
-        assert_eq!(
-            p.judge(&[f(FlagKind::Red), f(FlagKind::Green)]),
+            judge(&[f(FlagKind::Red), f(FlagKind::Yellow)]),
             Outcome::Red
         );
+        let heavy = Finding {
+            weight: 2,
+            ..f(FlagKind::Red)
+        };
         assert_eq!(
-            p.judge(&[f(FlagKind::Red), f(FlagKind::Red), f(FlagKind::Red)]),
+            judge(&[heavy.clone(), f(FlagKind::Red)]),
             Outcome::StrongGate
         );
         assert_eq!(
-            p.judge(&[
-                f(FlagKind::Green),
-                f(FlagKind::Green),
-                f(FlagKind::Green),
-                f(FlagKind::Yellow)
-            ]),
-            Outcome::Green
-        );
-        assert_eq!(
-            p.judge(&[
-                f(FlagKind::Dead),
-                f(FlagKind::Green),
-                f(FlagKind::Green),
-                f(FlagKind::Green)
-            ]),
+            judge(&[heavy, f(FlagKind::Red), f(FlagKind::Dead)]),
             Outcome::Critical
         );
     }

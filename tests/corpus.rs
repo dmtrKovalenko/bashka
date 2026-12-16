@@ -118,13 +118,13 @@ fn critical_samples_hit_the_dead_gate() {
     }
 }
 
-/// bashka's own installer (`install.sh` at the repo root) must be a model citizen: GREEN with
+/// bashka's own installer (`install.sh` at the repo root) must be a model citizen: CLEAN with
 /// no red or yellow flag, since it is the script people run before they have bashka.
 #[test]
-fn own_installer_is_green() {
+fn own_installer_is_clean() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
     let (code, report) = check_with(&script, &[]);
-    assert_eq!(code, 0, "install.sh is not GREEN:\n{report}");
+    assert_eq!(code, 0, "install.sh is not CLEAN:\n{report}");
     assert!(
         !report.contains("\u{1f7e1} [") && red_flags(&report).is_empty(),
         "install.sh has a yellow or red flag:\n{report}"

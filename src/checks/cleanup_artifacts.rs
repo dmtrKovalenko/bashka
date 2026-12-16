@@ -1,72 +1,114 @@
 use crate::analysis::Flag;
-use crate::config::NoConfig;
-use crate::model::{Detail, Span, Verdict};
-use crate::parser::{Command, Ctx};
+use crate::config::{NoConfig, base_name};
+use crate::model::{Detail, Verdict};
+use crate::parser::{self, Command, Ctx};
 use crate::register_flag;
 
-#[derive(Default)]
-pub struct CleanupArtifacts {
-    trap_exit: Option<Span>,
-    mktemp: bool,
-    rm: Option<Span>,
+pub struct CleanupArtifacts;
+
+/// Match the whole path. Removing "$tmp/file" still leaves "$tmp" behind.
+fn removes(c: &Command, name: &str) -> bool {
+    let mut args = c.arg_texts();
+    let command = match base_name(&c.name) {
+        "ignore" | "ensure" => args.next().unwrap_or_default(),
+        other => other,
+    };
+    let mut paths = args.filter(|a| !a.starts_with('-'));
+    let matches = |path: &str| {
+        let path = path.trim_end_matches('/');
+        path.strip_prefix('$') == Some(name)
+            || path
+                .strip_prefix("${")
+                .and_then(|p| p.strip_suffix('}'))
+                .is_some_and(|p| p.trim_end_matches(":?") == name)
+    };
+    match base_name(command) {
+        "rm" | "rmdir" => paths.any(matches),
+        "mv" => paths.next().is_some_and(matches),
+        _ => false,
+    }
+}
+
+fn cleans_up(c: &Command, name: &str) -> bool {
+    if c.name != "trap" {
+        return removes(c, name);
+    }
+    let mut args = c.arg_texts().skip_while(|a| *a == "--");
+    let Some(action) = args.next() else {
+        return false;
+    };
+    args.any(|a| matches!(a, "EXIT" | "0"))
+        && parser::parse(action).is_ok_and(|trap| trap.commands().any(|cmd| removes(cmd, name)))
 }
 
 impl Flag for CleanupArtifacts {
-    fn visit_command(&mut self, c: &Command) -> Verdict {
-        match c.name.as_str() {
-            "trap"
-                if c.arg_texts()
-                    .any(|a| a.split_whitespace().any(|s| s == "EXIT" || s == "0")) =>
+    fn finalize(&mut self, ctx: &Ctx) -> Verdict {
+        for temp in ctx.commands().filter(|c| base_name(&c.name) == "mktemp") {
+            if temp.has_arg("--dry-run") || temp.short_flags().any(|f| f == 'u') {
+                continue;
+            }
+            let assignment = ctx
+                .assignments()
+                .find(|a| a.span.contains(&temp.span.start));
+            if let Some(a) = assignment
+                && ctx.commands().any(|c| cleans_up(c, &a.name))
             {
-                self.trap_exit.get_or_insert(c.span.clone());
+                continue;
             }
-            "mktemp" => self.mktemp = true,
-            "rm" if c.short_flags().any(|f| f == 'r' || f == 'f') => {
-                self.rm.get_or_insert(c.span.clone());
-            }
-            _ => {}
+            return Verdict::Yellow(
+                Detail::new(
+                    "no cleanup found for a temporary file or directory",
+                    "The path created by mktemp may remain on disk after the script exits.",
+                )
+                .at(temp.span.clone())
+                .fix("Remove the temporary path when finished or register an EXIT trap."),
+            );
         }
         Verdict::Ignore
-    }
-
-    fn finalize(&mut self, _ctx: &Ctx) -> Verdict {
-        let (span, how) = match (&self.trap_exit, self.mktemp, &self.rm) {
-            (Some(span), _, _) => (span.clone(), "an EXIT trap"),
-            (None, true, Some(span)) => (span.clone(), "removing its mktemp directory"),
-            _ => return Verdict::Ignore,
-        };
-        Verdict::Green(
-            Detail::new(
-                format!("cleans up after itself with {how}"),
-                "Temporary artifacts are removed even on failure, a sign of a carefully written installer.",
-            )
-            .at(span),
-        )
     }
 }
 
 register_flag! {
     id: "cleanup_artifacts",
-    kind: Green,
+    kind: Yellow,
     category: Path,
-    description: "Removes temporary files via `trap <cmd> EXIT` or `rm` of `mktemp` paths",
+    description: "Creates a temporary path with mktemp without visible cleanup",
     config: NoConfig,
-    build: |_cfg, _shared| CleanupArtifacts::default(),
+    build: |_cfg, _shared| CleanupArtifacts,
 }
 
 #[cfg(test)]
 mod tests {
-    #[allow(unused_imports)]
     use super::super::testing::*;
+    use crate::model::FlagKind;
 
     #[test]
-    fn trap_exit_or_rm_of_mktemp() {
-        assert!(fires("cleanup_artifacts", "trap 'rm -rf \"$TMP\"' EXIT"));
-        assert!(fires(
-            "cleanup_artifacts",
-            "TMP=$(mktemp -d)\nrm -rf \"$TMP\""
-        ));
-        assert!(!fires("cleanup_artifacts", "TMP=$(mktemp -d)\necho leaks"));
-        assert!(!fires("cleanup_artifacts", "trap 'echo bye' INT"));
+    fn reports_only_leftover_temp_paths() {
+        for src in [
+            "echo ok",
+            "mktemp -u",
+            "TMP=$(mktemp -d)\nignore rm -rf \"$TMP\"",
+            "TMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT",
+            "TMP=$(mktemp)\ntrap 'rm ${TMP}' 0",
+            "TMP=$(mktemp -d)\nrm -rf \"$TMP\"",
+            "TMP=$(mktemp)\nmv \"$TMP\" /usr/local/bin/tool",
+            "TMP=$(mktemp -d)\ncleanup() { rmdir \"$TMP\"; }\ntrap cleanup EXIT",
+        ] {
+            assert!(!fires("cleanup_artifacts", src), "{src}");
+        }
+        for src in [
+            "mktemp",
+            "TMP=$(mktemp -d)\necho leaks",
+            "TMP=$(mktemp)\ntrap 'echo bye' EXIT",
+            "TMP=$(mktemp)\nrm -f \"$TMP2\"",
+            "TMP=$(mktemp -d)\nrm -f \"$TMP/file\"",
+            "A=$(mktemp)\nB=$(mktemp)\nrm -f \"$A\"",
+        ] {
+            assert_eq!(
+                kind("cleanup_artifacts", src),
+                Some(FlagKind::Yellow),
+                "{src}"
+            );
+        }
     }
 }

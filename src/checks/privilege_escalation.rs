@@ -1,11 +1,10 @@
 use crate::analysis::Flag;
-use crate::config::{NoConfig, Shared};
+use crate::config::NoConfig;
 use crate::model::{Detail, Verdict};
-use crate::parser::{Command, Ctx};
+use crate::parser::Command;
 use crate::register_flag;
 
 pub struct PrivilegeEscalation {
-    shared: Shared,
     elevated: bool,
 }
 
@@ -23,26 +22,15 @@ impl Flag for PrivilegeEscalation {
             .at(c.span.clone()),
         )
     }
-
-    fn finalize(&mut self, ctx: &Ctx) -> Verdict {
-        let is_installer = ctx.commands().any(|c| self.shared.downloads(c));
-        if self.elevated || !is_installer {
-            return Verdict::Ignore;
-        }
-        Verdict::Green(Detail::new(
-            "never escalates privileges",
-            "Everything happens with your own permissions; nothing outside your home directory can be touched.",
-        ))
-    }
 }
 
 register_flag! {
     id: "privilege_escalation",
     kind: Yellow,
     category: Exec,
-    description: "Yellow: uses sudo/doas; green: an installer that never escalates",
+    description: "Elevates privileges with sudo or doas",
     config: NoConfig,
-    build: |_cfg, shared| PrivilegeEscalation { shared: shared.clone(), elevated: false },
+    build: |_cfg, _shared| PrivilegeEscalation { elevated: false },
 }
 
 #[cfg(test)]
@@ -51,7 +39,7 @@ mod tests {
     use crate::model::FlagKind;
 
     #[test]
-    fn yellow_on_sudo_green_without() {
+    fn only_warns_on_escalation() {
         assert_eq!(
             kind("privilege_escalation", "sudo install tool /usr/local/bin"),
             Some(FlagKind::Yellow)
@@ -65,7 +53,7 @@ mod tests {
                 "privilege_escalation",
                 "curl -fsSL https://x.io/t -o t\ninstall t ~/.local/bin"
             ),
-            Some(FlagKind::Green)
+            None
         );
         assert_eq!(kind("privilege_escalation", "echo not an installer"), None);
     }

@@ -74,6 +74,7 @@ impl Chain<'_, '_> {
             ));
         }
         let mut ctx = parser::parse(&source)?;
+        ctx.forwarded = !self.out.layers.is_empty();
         ctx.origin_host = crate::url::host(&label);
         ctx.origin = ctx.origin_host.is_some().then(|| label.clone());
         let mut flags = self.opts.config.build_flags()?;

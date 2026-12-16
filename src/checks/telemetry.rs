@@ -72,109 +72,6 @@ fn opt_out_variable(c: &Command) -> Option<String> {
         .cloned()
 }
 
-/// Options whose value is the next word, so that word is never the destination.
-fn takes_value(tool: &str, opt: &str) -> bool {
-    match tool {
-        "curl" => matches!(
-            opt,
-            "-X" | "--request"
-                | "-d"
-                | "--data"
-                | "--data-raw"
-                | "--data-binary"
-                | "--data-urlencode"
-                | "--json"
-                | "-F"
-                | "--form"
-                | "--form-string"
-                | "-H"
-                | "--header"
-                | "-o"
-                | "--output"
-                | "-A"
-                | "--user-agent"
-                | "-e"
-                | "--referer"
-                | "-b"
-                | "--cookie"
-                | "-c"
-                | "--cookie-jar"
-                | "-T"
-                | "--upload-file"
-                | "-w"
-                | "--write-out"
-                | "-u"
-                | "--user"
-                | "-x"
-                | "--proxy"
-                | "-E"
-                | "--cert"
-                | "--key"
-                | "--cacert"
-                | "--capath"
-                | "--resolve"
-                | "--max-time"
-                | "--connect-timeout"
-                | "--retry"
-                | "--retry-delay"
-                | "--max-redirs"
-        ),
-        "wget" => matches!(
-            opt,
-            "-O" | "--output-document"
-                | "-P"
-                | "--directory-prefix"
-                | "-o"
-                | "--output-file"
-                | "-a"
-                | "--append-output"
-                | "-U"
-                | "--user-agent"
-                | "-T"
-                | "--timeout"
-                | "-t"
-                | "--tries"
-                | "--header"
-                | "--post-data"
-                | "--post-file"
-                | "--body-data"
-                | "--body-file"
-                | "--method"
-        ),
-        _ => false,
-    }
-}
-
-/// The request's positional operands: option values (`-d body`, `-H hdr`) are dropped, and an
-/// explicit `--url X` counts as one.
-fn operands(c: &Command) -> Vec<&str> {
-    let tool = crate::config::base_name(&c.name);
-    let args: Vec<&str> = c.arg_texts().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let a = args[i];
-        if a == "--url" || a == "--" {
-            if let Some(v) = args.get(i + 1) {
-                out.push(*v);
-            }
-            i += 2;
-            continue;
-        }
-        if a.starts_with('-') && a.len() > 1 {
-            i += if takes_value(tool, a) && args.get(i + 1).is_some() {
-                2
-            } else {
-                1
-            };
-            continue;
-        }
-        out.push(a);
-        i += 1;
-    }
-    out
-}
-
 /// A writing request: `-d`/`--data*`/`-F`/`--form` (separate or attached, `--data=x`),
 /// `-X POST`/`-XPOST`/`--request=PUT`, or wget's `--post-*`/`--method=POST`.
 fn uploads(c: &Command) -> bool {
@@ -240,7 +137,7 @@ fn looks_like_telemetry(url: &str) -> bool {
 /// operand. Option values never count, so a URL inside `-d 'callback=https://…'` is ignored.
 fn destination(c: &Command) -> Option<String> {
     let sends = uploads(c);
-    for operand in operands(c) {
+    for operand in super::network::operands(c) {
         if let Some(u) = url::urls_in(operand).next() {
             if sends || looks_like_telemetry(u) {
                 return Some(url::host(u).unwrap_or_else(|| u.to_string()));

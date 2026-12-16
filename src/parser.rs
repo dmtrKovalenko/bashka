@@ -109,6 +109,8 @@ pub struct Ctx {
     pub origin_host: Option<String>,
     /// The full URL the script was fetched from, when known.
     pub origin: Option<String>,
+    /// A parent layer already checked the URL that fetched this script.
+    pub forwarded: bool,
 }
 
 impl Ctx {
@@ -141,6 +143,7 @@ pub fn parse(source: &str) -> Result<Ctx> {
         programs: walker.programs,
         origin_host: None,
         origin: None,
+        forwarded: false,
     })
 }
 

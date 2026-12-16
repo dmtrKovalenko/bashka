@@ -3,7 +3,7 @@
 // one is rated. Runs on Node.js or Bun.
 //
 // The verdict comes from bashka's EXIT CODE, which cannot be misparsed:
-//   0 green · 1 neutral · 2 red · 3 strong gate (red) · 4 critical (dead)
+//   0 clean · 1 yellow · 2 red · 3 strong gate (red) · 4 critical (dead)
 // The finding names in the report are parsed only as extra detail; if that ever fails the verdict
 // still stands. "ERROR" is reserved for real harness failures (no URL, fetch failed, binary would
 // not run), never for an analysis result.
@@ -24,8 +24,8 @@ const CONFIG = path.join(CACHE, "check.toml");
 
 // Exit code -> verdict. `key` is the canonical severity used for grouping/sorting.
 const VERDICTS = {
-  0: { key: "GREEN", label: "green", rank: 0 },
-  1: { key: "NEUTRAL", label: "neutral", rank: 1 },
+  0: { key: "CLEAN", label: "clean", rank: 0 },
+  1: { key: "YELLOW", label: "yellow", rank: 1 },
   2: { key: "RED", label: "red", rank: 2 },
   3: { key: "RED", label: "red (strong gate)", rank: 2 },
   4: { key: "DEAD", label: "critical", rank: 3 },
@@ -45,13 +45,13 @@ const C = {
 };
 const paint = (code, s) => (useColor ? code + s + C.reset : String(s));
 const STYLE = {
-  GREEN: C.green,
-  NEUTRAL: C.yellow,
+  CLEAN: C.green,
+  YELLOW: C.yellow,
   RED: C.red,
   DEAD: C.redBold,
   ERROR: C.gray,
 };
-const BADGE = { GREEN: "PASS", NEUTRAL: "meh ", RED: "FLAG", DEAD: "DEAD", ERROR: "ERR " };
+const BADGE = { CLEAN: "PASS", YELLOW: "WARN", RED: "FLAG", DEAD: "DEAD", ERROR: "ERR " };
 
 // --- Minimal TOML reader: enough for installers.toml's `[tools.<slug>]` blocks. ---
 function parseTools(text) {
@@ -136,7 +136,7 @@ const countLines = (buf) => {
   return n;
 };
 
-async function check(slug, tool) {
+async function fetchScript(slug, tool) {
   const url = urlOf(tool.command || "");
   const row = { slug, url };
   if (!url) {
@@ -155,7 +155,13 @@ async function check(slug, tool) {
       return row;
     }
   }
-  const source = fs.readFileSync(file);
+  return row;
+}
+
+async function check(row) {
+  if (row.status === "ERROR") return row;
+  const { slug } = row;
+  const source = fs.readFileSync(path.join(CACHE, `${slug}.sh`));
   row.lines = countLines(source);
 
   const started = Date.now();
@@ -195,7 +201,6 @@ async function check(slug, tool) {
   const counts = new Map();
   for (const m of report.matchAll(/^\s*\S+ \[(\w+)\]: /gm)) counts.set(m[1], (counts.get(m[1]) || 0) + 1);
   row.flags = [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  const tallies = report.match(/(\d+) {2}\S+ (\d+) {2}\S+ (\d+) {2}(?:GREEN|NEUTRAL|RED|DANGER)/);
   const layers = report.match(/across (\d+) layers/);
   row.layers = layers ? Number(layers[1]) : 1;
   row.notes = report
@@ -211,7 +216,7 @@ function statusCell(status) {
 }
 
 function atAGlance(rows) {
-  const order = ["DEAD", "RED", "NEUTRAL", "GREEN", "ERROR"];
+  const order = ["DEAD", "RED", "YELLOW", "CLEAN", "ERROR"];
   const by = (s) => rows.filter((r) => r.status === s);
   const total = rows.length;
 
@@ -220,8 +225,8 @@ function atAGlance(rows) {
   lines.push(paint(C.bold, `bashka validation: ${total} installers`));
   lines.push("");
   const legend = [
-    ["GREEN", "safe (green)"],
-    ["NEUTRAL", "neutral"],
+    ["CLEAN", "no findings"],
+    ["YELLOW", "advisories only"],
     ["RED", "flagged (red)"],
     ["DEAD", "critical (dead)"],
     ["ERROR", "harness error"],
@@ -258,7 +263,7 @@ function markdown(rows) {
     "| installer | verdict | layers | findings | notes |",
     "|---|---|---|---|---|",
   ];
-  const order = { DEAD: 0, RED: 1, NEUTRAL: 2, GREEN: 3, ERROR: 4 };
+  const order = { DEAD: 0, RED: 1, YELLOW: 2, CLEAN: 3, ERROR: 4 };
   const sorted = [...rows].sort((a, b) => (order[a.status] - order[b.status]) || a.slug.localeCompare(b.slug));
   for (const r of sorted) {
     if (r.status === "ERROR") {
@@ -304,7 +309,10 @@ async function main() {
 
   const tools = parseTools(fs.readFileSync(path.join(REPO, "installers.toml"), "utf8"));
   const slugs = Object.keys(tools);
-  const rows = await pool(slugs, 8, (slug) => check(slug, tools[slug]));
+  // A concurrent curl under this same parent looks like the source of a pipeline
+  // to bashka, which can wrongly suppress trusted_domains for an unrelated script.
+  const downloads = await pool(slugs, 8, (slug) => fetchScript(slug, tools[slug]));
+  const rows = await pool(downloads, 8, check);
   fs.writeFileSync(path.join(CACHE, "results.json"), JSON.stringify(rows, null, 1));
 
   console.log(atAGlance(rows));
@@ -319,16 +327,15 @@ async function main() {
   const mdIdx = argv.indexOf("--markdown");
   if (mdIdx !== -1) {
     const target = argv[mdIdx + 1];
-    const counts = { DEAD: 0, RED: 0, NEUTRAL: 0, GREEN: 0, ERROR: 0 };
+    const counts = { DEAD: 0, RED: 0, YELLOW: 0, CLEAN: 0, ERROR: 0 };
     for (const r of rows) counts[r.status]++;
     const body =
       `# Corpus validation (${today()})\n\n` +
       "`bashka --check` (verdict taken from the exit code) over every installer in " +
       "`installers.toml`, with `follow_remote = \"always\"`; nothing is executed.\n\n" +
-      "The harness feeds each script on stdin without a real `curl`, so origin-based trust is not " +
-      "exercised: installers served from a vanity domain show NEUTRAL here but are GREEN under real " +
-      "`curl <url> | bashka` use.\n\n" +
-      `Verdicts: DEAD ${counts.DEAD}, RED ${counts.RED}, NEUTRAL ${counts.NEUTRAL}, GREEN ${counts.GREEN}` +
+      "The harness supplies the top-level script on stdin without its origin URL. " +
+      "In a live pipeline, detecting the origin can suppress a `trusted_domains` advisory for same-site downloads.\n\n" +
+      `Verdicts: DEAD ${counts.DEAD}, RED ${counts.RED}, YELLOW ${counts.YELLOW}, CLEAN ${counts.CLEAN}` +
       (counts.ERROR ? `, ERROR ${counts.ERROR}` : "") +
       ".\n\n" +
       markdown(rows) +

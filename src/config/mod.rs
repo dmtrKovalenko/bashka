@@ -83,8 +83,7 @@ pub enum Descend {
 #[serde(default, deny_unknown_fields)]
 pub struct Interaction {
     pub on_red: OnRed,
-    /// No red flags but fewer green than `policy.green_min`.
-    pub on_neutral: OnRed,
+    pub on_yellow: OnRed,
     pub follow_remote: FollowRemote,
     pub descend: Descend,
     pub max_depth: usize,
@@ -94,7 +93,7 @@ impl Default for Interaction {
     fn default() -> Self {
         Self {
             on_red: OnRed::Ask,
-            on_neutral: OnRed::Ask,
+            on_yellow: OnRed::Ask,
             follow_remote: FollowRemote::Ask,
             descend: Descend::Hybrid,
             max_depth: 5,
@@ -105,8 +104,6 @@ impl Default for Interaction {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
-    /// Green findings (weighted) needed to run without a prompt when there are no reds.
-    pub green_min: u32,
     /// Red findings (weighted) from which the stronger gate applies.
     pub strong_gate_reds: u32,
 }
@@ -114,7 +111,6 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
-            green_min: 3,
             strong_gate_reds: 3,
         }
     }
@@ -144,8 +140,24 @@ pub fn load(path: Option<&Path>) -> Result<Config> {
     if let Some(p) = user {
         let text =
             std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-        let table: toml::Table =
+        let mut table: toml::Table =
             toml::from_str(&text).with_context(|| format!("parsing {}", p.display()))?;
+        // Configs generated before the removal of positive findings still work.
+        if let Some(policy) = table.get_mut("policy").and_then(toml::Value::as_table_mut) {
+            policy.remove("green_min");
+        }
+        if let Some(interaction) = table
+            .get_mut("interaction")
+            .and_then(toml::Value::as_table_mut)
+            && let Some(old) = interaction.remove("on_neutral")
+        {
+            interaction.entry("on_yellow").or_insert(old);
+        }
+        if let Some(flags) = table.get_mut("flags").and_then(toml::Value::as_table_mut) {
+            // These checks are covered by domain_refs and checksum respectively.
+            flags.remove("https_only");
+            flags.remove("verify");
+        }
         merge(&mut merged, table);
     }
     toml::Value::Table(merged)

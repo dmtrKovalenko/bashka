@@ -11,7 +11,6 @@ pub fn list_flags() -> String {
             FlagKind::Dead => paint(ui::RED, "dead  "),
             FlagKind::Red => paint(ui::RED, "red   "),
             FlagKind::Yellow => paint(ui::YELLOW, "yellow"),
-            FlagKind::Green => paint(ui::GREEN, "green "),
         };
         let _ = writeln!(
             out,

@@ -128,13 +128,7 @@ fn run(cli: Cli) -> Result<i32> {
     let source = acquire::stdin_script()?;
     let mut session = vet::Session::new(cli.opts.clone())?;
     if cli.opts.check {
-        return Ok(match session.check(source, label, 0)? {
-            policy::Outcome::Green => 0,
-            policy::Outcome::Neutral => 1,
-            policy::Outcome::Red => 2,
-            policy::Outcome::StrongGate => 3,
-            policy::Outcome::Critical => 4,
-        });
+        return Ok(session.check(source, label, 0)?.check_exit_code());
     }
     let Some(approval) = session.vet(&source, label, 0)? else {
         return Ok(1);

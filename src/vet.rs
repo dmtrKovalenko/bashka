@@ -74,16 +74,13 @@ impl Session {
                 layer.findings.retain(|f| f.rule_id != "install_name");
             }
         }
-        let all: Vec<_> = analysis
-            .layers
-            .iter()
-            .flat_map(|l| l.findings.iter().cloned())
-            .collect();
-        let outcome = self.config.policy.judge(&all);
+        let score = crate::policy::tally(analysis.layers.iter().flat_map(|layer| &layer.findings));
+        let outcome = self.config.policy.judge(score);
         let text = report::render(&analysis.layers, &self.prompter.icons);
         self.prompter.say(&text);
         let verdict = report::verdict(
-            &analysis.layers,
+            analysis.layers.len(),
+            score,
             outcome,
             self.opts.check,
             &self.prompter.icons,
@@ -133,10 +130,10 @@ impl Session {
     fn programmatic_decision(&mut self, outcome: Outcome) -> Result<bool> {
         let interaction = &self.config.interaction;
         Ok(match outcome {
-            Outcome::Green => true,
-            Outcome::Neutral => {
+            Outcome::Clean => true,
+            Outcome::Yellow => {
                 self.prompter
-                    .decide(interaction.on_neutral.into(), "Run the script?", true)?
+                    .decide(interaction.on_yellow.into(), "Run the script?", true)?
             }
             Outcome::Red => self.prompter.decide(
                 interaction.on_red.into(),
